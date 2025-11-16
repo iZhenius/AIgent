@@ -11,6 +11,7 @@ class ChatViewModelFactory : ViewModelProvider.Factory {
             return ChatViewModel(
                 openAiRepository = ServiceLocator.openAiRepository,
                 hfRepository = ServiceLocator.hfRepository,
+                chatRepository = ServiceLocator.chatRepository,
             ) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
