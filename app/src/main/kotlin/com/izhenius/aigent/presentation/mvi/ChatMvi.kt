@@ -55,6 +55,14 @@ object ChatUiReducer {
         )
     }
 
+    fun ChatUiState.contentLoading() = copy(
+        isLoading = true,
+    )
+
+    fun ChatUiState.contentLoadingFinish() = copy(
+        isLoading = false,
+    )
+
     fun ChatUiState.assistantTypeChange(
         assistantType: AssistantType,
     ): ChatUiState {

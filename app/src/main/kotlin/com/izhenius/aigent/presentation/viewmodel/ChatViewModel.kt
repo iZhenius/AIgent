@@ -8,11 +8,14 @@ import com.izhenius.aigent.domain.model.ChatMessageDataEntity
 import com.izhenius.aigent.domain.model.ChatMessageEntity
 import com.izhenius.aigent.domain.model.ChatRoleEntity
 import com.izhenius.aigent.domain.model.TokenDataEntity
+import com.izhenius.aigent.domain.repository.ChatRepository
 import com.izhenius.aigent.domain.repository.HFRepository
 import com.izhenius.aigent.domain.repository.OpenAiRepository
 import com.izhenius.aigent.presentation.mvi.ChatUiAction
 import com.izhenius.aigent.presentation.mvi.ChatUiReducer
 import com.izhenius.aigent.presentation.mvi.ChatUiReducer.assistantTypeChange
+import com.izhenius.aigent.presentation.mvi.ChatUiReducer.contentLoading
+import com.izhenius.aigent.presentation.mvi.ChatUiReducer.contentLoadingFinish
 import com.izhenius.aigent.presentation.mvi.ChatUiReducer.messagesChange
 import com.izhenius.aigent.presentation.mvi.ChatUiState
 import com.izhenius.aigent.presentation.mvi.MviViewModel
@@ -22,10 +25,14 @@ import kotlinx.coroutines.Job
 class ChatViewModel(
     private val openAiRepository: OpenAiRepository,
     private val hfRepository: HFRepository,
+    private val chatRepository: ChatRepository,
 ) : MviViewModel<ChatUiState, ChatUiAction>() {
 
     private var sendMessageJob: Job? = null
-    private var summariseMessagesJob: Job? = null
+
+    init {
+        loadMessages()
+    }
 
     override fun setInitialUiState(): ChatUiState {
         return ChatUiReducer.initial(
@@ -70,27 +77,80 @@ class ChatViewModel(
     }
 
     private fun clearChat() {
-        updateUiState {
-            messagesChange(
-                messages = uiState.messages - uiState.assistantType,
-                isLoading = false,
-            )
+        launch(
+            onError = {
+                Log.e("ChatViewModel", "Error clearing chat", it)
+                updateUiState { contentLoadingFinish() }
+            },
+        ) {
+            chatRepository.deleteMessagesByAssistantType(uiState.assistantType)
+            updateUiState {
+                messagesChange(
+                    messages = uiState.messages - uiState.assistantType,
+                    isLoading = false,
+                )
+            }
         }
     }
 
     private fun handleOnIsSummarizationNeededCheck(isChecked: Boolean) {
         updateUiState { copy(isSummarizationNeeded = isChecked) }
+
+        launch(
+            onError = {
+                Log.e("ChatViewModel", "Error summarizing messages", it)
+                updateUiState { contentLoadingFinish() }
+            },
+        ) {
+            updateUiState { contentLoading() }
+
+            var summarizationMessage: ChatMessageEntity? = null
+            val fromLastSummarizationMessages: List<ChatMessageEntity> = getFromLastSummarizationMessages()
+            if (uiState.isSummarizationNeeded && checkIfSummarizationThresholdReached(fromLastSummarizationMessages)) {
+                summarizationMessage = summariseMessages(fromLastSummarizationMessages)
+                chatRepository.saveMessage(uiState.assistantType, summarizationMessage)
+            }
+
+            val updatedBySummarizationMessages = uiState.currentMessages + listOfNotNull(summarizationMessage)
+
+            updateUiState {
+                messagesChange(
+                    messages = uiState.messages + (uiState.assistantType to updatedBySummarizationMessages),
+                    isLoading = false,
+                )
+            }
+        }
+    }
+
+    private fun loadMessages() {
+        launch(
+            onError = {
+                Log.e("ChatViewModel", "Error loading messages", it)
+                updateUiState { contentLoadingFinish() }
+            },
+        ) {
+            updateUiState { contentLoading() }
+
+            val savedMessages = chatRepository.getMessages()
+            updateUiState {
+                messagesChange(
+                    messages = savedMessages,
+                    isLoading = false,
+                )
+            }
+        }
     }
 
     private fun sendMessage(text: String) {
+        if (text.isBlank()) return
         sendMessageJob?.cancel()
         sendMessageJob = launch(
             onError = {
                 Log.e("OpenAiRepository", it.stackTraceToString())
-                updateUiState { copy(isLoading = false) }
+                updateUiState { contentLoadingFinish() }
             },
         ) {
-            updateUiState { copy(isLoading = true) }
+            updateUiState { contentLoading() }
 
             val userMessage = ChatMessageEntity(
                 id = System.nanoTime().toString(),
@@ -101,6 +161,7 @@ class ChatViewModel(
                 ),
                 tokenData = TokenDataEntity(),
             )
+            chatRepository.saveMessage(uiState.assistantType, userMessage)
             val updatedByUserMessages = uiState.currentMessages + userMessage
             updateUiState {
                 messagesChange(
@@ -109,21 +170,22 @@ class ChatViewModel(
                 )
             }
 
-            val lastSummarizationIndex = updatedByUserMessages.indexOfLast {
-                it.role == ChatRoleEntity.Summarization
-            }.coerceAtLeast(0)
-            val fromLastSummarizationMessages =
-                updatedByUserMessages.subList(lastSummarizationIndex, updatedByUserMessages.size)
-            val summarizationMessage = if (uiState.isSummarizationNeeded) {
-                summariseMessages(fromLastSummarizationMessages)
-            } else null
+            var summarizationMessage: ChatMessageEntity? = null
+            val fromLastSummarizationMessages: List<ChatMessageEntity> = getFromLastSummarizationMessages()
+            if (uiState.isSummarizationNeeded && checkIfSummarizationThresholdReached(fromLastSummarizationMessages)) {
+                summarizationMessage = summariseMessages(fromLastSummarizationMessages)
+                chatRepository.saveMessage(uiState.assistantType, summarizationMessage)
+            }
 
             val assistantMessage = sendInput(
                 assistantType = uiState.assistantType,
                 messages = fromLastSummarizationMessages,
             )
+            chatRepository.saveMessage(uiState.assistantType, assistantMessage)
+
             val updatedByAssistantMessages =
                 updatedByUserMessages + listOfNotNull(summarizationMessage, assistantMessage)
+
             updateUiState {
                 messagesChange(
                     messages = uiState.messages + (uiState.assistantType to updatedByAssistantMessages),
@@ -133,16 +195,27 @@ class ChatViewModel(
         }
     }
 
-    private suspend fun summariseMessages(
+    private fun checkIfSummarizationThresholdReached(
         messages: List<ChatMessageEntity>,
-    ): ChatMessageEntity? {
-        if (messages.isEmpty()) return null
+    ): Boolean {
         val assistantMessageCount = messages.count { it.role == ChatRoleEntity.Assistant }
         val isSummarizationThresholdReached = if (assistantMessageCount > 0 && uiState.summarizationThreshold > 0) {
             (assistantMessageCount % uiState.summarizationThreshold) == 0
         } else false
-        if (isSummarizationThresholdReached.not()) return null
+        return isSummarizationThresholdReached
+    }
 
+    private fun getFromLastSummarizationMessages(): List<ChatMessageEntity> {
+        val messages = uiState.currentMessages
+        val lastSummarizationIndex = messages.indexOfLast {
+            it.role == ChatRoleEntity.Summarization
+        }.coerceAtLeast(0)
+        return messages.subList(lastSummarizationIndex, messages.size)
+    }
+
+    private suspend fun summariseMessages(
+        messages: List<ChatMessageEntity>,
+    ): ChatMessageEntity {
         return sendInput(
             assistantType = uiState.assistantType,
             messages = messages,

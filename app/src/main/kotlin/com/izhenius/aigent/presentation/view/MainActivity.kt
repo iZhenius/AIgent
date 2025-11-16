@@ -7,12 +7,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.navigation.compose.rememberNavController
+import com.izhenius.aigent.di.ServiceLocator
 import com.izhenius.aigent.presentation.navigation.AppNavHost
 import com.izhenius.aigent.presentation.theme.AppTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ServiceLocator.init(application)
         enableEdgeToEdge()
         setContent {
             AppTheme {
