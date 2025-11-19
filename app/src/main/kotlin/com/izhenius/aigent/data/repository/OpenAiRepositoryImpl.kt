@@ -7,6 +7,8 @@ import com.izhenius.aigent.data.mapper.coreInstructions
 import com.izhenius.aigent.data.mapper.summarizationInstructions
 import com.izhenius.aigent.data.mapper.toChatMessageEntity
 import com.izhenius.aigent.data.mapper.toInstructions
+import com.izhenius.aigent.data.mapper.toOpenAiToolsFormat
+import com.izhenius.aigent.data.network.McpHttpClient
 import com.izhenius.aigent.data.network.OpenAiApi
 import com.izhenius.aigent.domain.model.AiModelEntity
 import com.izhenius.aigent.domain.model.AiTemperatureEntity
@@ -21,6 +23,7 @@ import org.json.JSONObject
 
 class OpenAiRepositoryImpl(
     private val api: OpenAiApi,
+    private val mcpHttpClient: McpHttpClient,
 ) : OpenAiRepository {
 
     override suspend fun sendInput(
@@ -69,6 +72,14 @@ class OpenAiRepositoryImpl(
         val reasoningObject = JSONObject()
             .put("effort", aiTemperature.reasoningEffort)
 
+        // Fetch MCP tools if MCP client is available
+        val toolsArray = try {
+            mcpHttpClient.listTools().toOpenAiToolsFormat()
+        } catch (e: Exception) {
+            Log.w("OpenAiRepositoryImpl", "Failed to fetch MCP tools: ${e.message}", e)
+            null
+        }
+
         val bodyJson = JSONObject()
             .put("model", aiModel.id)
             .put(
@@ -82,9 +93,13 @@ class OpenAiRepositoryImpl(
             .put("input", inputArray)
             .put("text", textObject)
             .put("reasoning", reasoningObject)
-            .toString()
 
-        val request = api.buildRequest(bodyJson)
+        // Add tools to request if available
+        toolsArray?.let { bodyJson.put("tools", it) }
+
+        val bodyJsonString = bodyJson.toString()
+
+        val request = api.buildRequest(bodyJsonString)
         api.execute(request).use { response: Response ->
             if (!response.isSuccessful) {
                 val errorBody = response.body.string()

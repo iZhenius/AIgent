@@ -90,6 +90,10 @@ dependencies {
     // Networking
     implementation(libs.okhttp3)
 
+    // MCP SDK
+    implementation(libs.mcp.sdk)
+    implementation(libs.ktor.client.cio)
+
     // Room
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
